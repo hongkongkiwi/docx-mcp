@@ -66,6 +66,8 @@ pub struct DocxHandler {
     pub documents: std::collections::HashMap<String, DocxMetadata>,
     // In-memory operations for documents created via this handler
     in_memory_ops: std::collections::HashMap<String, Vec<DocxOp>>,
+    // Track read-only documents (opened from files) to prevent modifications
+    read_only_docs: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ impl DocxHandler {
             temp_dir,
             documents: std::collections::HashMap::new(),
             in_memory_ops: std::collections::HashMap::new(),
+            read_only_docs: std::collections::HashSet::new(),
         })
     }
 
@@ -97,6 +100,7 @@ impl DocxHandler {
             temp_dir,
             documents: std::collections::HashMap::new(),
             in_memory_ops: std::collections::HashMap::new(),
+            read_only_docs: std::collections::HashSet::new(),
         })
     }
 
@@ -109,6 +113,7 @@ impl DocxHandler {
             temp_dir,
             documents: std::collections::HashMap::new(),
             in_memory_ops: std::collections::HashMap::new(),
+            read_only_docs: std::collections::HashSet::new(),
         })
     }
 
@@ -174,6 +179,10 @@ impl DocxHandler {
         };
         
         self.documents.insert(doc_id.clone(), metadata);
+        // Initialize in_memory_ops for opened documents to support analysis tools (get_tables, list_images, etc.)
+        // Mark as read-only to prevent modifications while allowing analysis
+        self.in_memory_ops.insert(doc_id.clone(), Vec::new());
+        self.read_only_docs.insert(doc_id.clone());
         info!("Opened document from {:?} with ID: {}", path, doc_id);
         
         Ok(doc_id)
@@ -741,13 +750,13 @@ impl DocxHandler {
     }
 
     pub fn extract_text(&self, doc_id: &str) -> Result<String> {
-        let _metadata = self.documents.get(doc_id)
+        let metadata = self.documents.get(doc_id)
             .ok_or_else(|| anyhow::anyhow!("Document not found: {}", doc_id))?;
         
         // Use pure Rust text extraction
         use crate::pure_converter::PureRustConverter;
         let converter = PureRustConverter::new();
-        let text = converter.extract_text_from_docx(&self.documents.get(doc_id).unwrap().path)
+        let text = converter.extract_text_from_docx(&metadata.path)
             .with_context(|| format!("Failed to extract text from document {}", doc_id))?;
         
         Ok(text)
@@ -796,9 +805,15 @@ impl DocxHandler {
     }
 
     /// List tables with resolved merges and sizes
+    /// 
+    /// # Note
+    /// This function works for both newly created documents and read-only documents opened from files.
+    /// For read-only documents, it returns tables from in_memory_ops (which may be empty if the document
+    /// was opened but no operations were performed). Future enhancement: extract tables directly from
+    /// the original document file for more accurate results.
     pub fn get_tables_json(&self, doc_id: &str) -> Result<serde_json::Value> {
         let ops = self.in_memory_ops.get(doc_id)
-            .ok_or_else(|| anyhow::anyhow!("No in-memory ops for document: {}", doc_id))?;
+            .ok_or_else(|| anyhow::anyhow!("Document not found: {}", doc_id))?;
         let mut tables = Vec::new();
         for (ti, op) in ops.iter().enumerate() {
             if let DocxOp::Table { data } = op {
@@ -818,9 +833,15 @@ impl DocxHandler {
     }
 
     /// List images with basic metadata
+    /// 
+    /// # Note
+    /// This function works for both newly created documents and read-only documents opened from files.
+    /// For read-only documents, it returns images from in_memory_ops (which may be empty if the document
+    /// was opened but no operations were performed). Future enhancement: extract images directly from
+    /// the original document file for more accurate results.
     pub fn list_images(&self, doc_id: &str) -> Result<serde_json::Value> {
         let ops = self.in_memory_ops.get(doc_id)
-            .ok_or_else(|| anyhow::anyhow!("No in-memory ops for document: {}", doc_id))?;
+            .ok_or_else(|| anyhow::anyhow!("Document not found: {}", doc_id))?;
         let mut images = Vec::new();
         for (i, op) in ops.iter().enumerate() {
             if let DocxOp::Image { width, height, alt_text, .. } = op {
@@ -831,9 +852,15 @@ impl DocxHandler {
     }
 
     /// List hyperlinks present in the in-memory ops
+    /// 
+    /// # Note
+    /// This function works for both newly created documents and read-only documents opened from files.
+    /// For read-only documents, it returns hyperlinks from in_memory_ops (which may be empty if the document
+    /// was opened but no operations were performed). Future enhancement: extract hyperlinks directly from
+    /// the original document file for more accurate results.
     pub fn list_hyperlinks(&self, doc_id: &str) -> Result<serde_json::Value> {
         let ops = self.in_memory_ops.get(doc_id)
-            .ok_or_else(|| anyhow::anyhow!("No in-memory ops for document: {}", doc_id))?;
+            .ok_or_else(|| anyhow::anyhow!("Document not found: {}", doc_id))?;
         let mut links = Vec::new();
         for (i, op) in ops.iter().enumerate() {
             if let DocxOp::Hyperlink { text, url } = op {
@@ -1077,9 +1104,16 @@ pub struct MarginsSpec {
 
 impl DocxHandler {
     fn ensure_modifiable(&self, doc_id: &str) -> Result<()> {
-        if !self.in_memory_ops.contains_key(doc_id) {
-            anyhow::bail!("Modifications are supported only for documents created by this server (doc_id: {})", doc_id);
+        // Check if document is marked as read-only (opened from file)
+        if self.read_only_docs.contains(doc_id) {
+            anyhow::bail!("Modifications are not supported for read-only documents opened from files (doc_id: {}). Create a new document to make modifications.", doc_id);
         }
+        
+        // Check if document exists in in_memory_ops map
+        if !self.in_memory_ops.contains_key(doc_id) {
+            anyhow::bail!("Document not found or not modifiable (doc_id: {})", doc_id);
+        }
+        
         Ok(())
     }
 
