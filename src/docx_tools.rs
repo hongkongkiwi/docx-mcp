@@ -492,6 +492,16 @@ impl DocxToolsProvider {
                 annotations: None,
             },
             Tool {
+                name: "get_bookmarks".to_string(),
+                description: Some("List all bookmarks defined in the document".to_string()),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {"document_id": {"type": "string"}},
+                    "required": ["document_id"]
+                }),
+                annotations: None,
+            },
+            Tool {
                 name: "list_images".to_string(),
                 description: Some("List images with width/height and alt text".to_string()),
                 input_schema: json!({
@@ -1302,6 +1312,14 @@ impl DocxToolsProvider {
                     Err(e) => ToolOutcome::Error { code: ErrorCode::DocNotFound, error: e.to_string(), hint: None },
                 }
             },
+            "get_bookmarks" => {
+                let doc_id = arguments["document_id"].as_str().unwrap_or("");
+                let handler = self.handler.read().unwrap();
+                match handler.get_bookmarks(doc_id) {
+                    Ok(json) => ToolOutcome::Metadata { metadata: json },
+                    Err(e) => ToolOutcome::Error { code: ErrorCode::DocNotFound, error: e.to_string(), hint: None },
+                }
+            },
             "list_images" => {
                 let doc_id = arguments["document_id"].as_str().unwrap_or("");
                 let handler = self.handler.read().unwrap();
@@ -1539,7 +1557,7 @@ impl DocxToolsProvider {
             },
             
             "analyze_formatting" => {
-                let doc_id = arguments["document_id"].as_str().unwrap_or("");
+                let _doc_id = arguments["document_id"].as_str().unwrap_or("");
                 
                 // For now, return basic analysis - in full implementation would parse DOCX XML
                 ToolOutcome::Metadata { metadata: serde_json::json!({
@@ -1739,7 +1757,7 @@ impl DocxToolsProvider {
                 if is_search_shape {
                     let mut obj = serde_json::json!({"success": true});
                     if let Some(map) = metadata.as_object() {
-                        for (k, v) in map { obj[&k[..]] = v.clone(); }
+                        for (k, v) in map { obj[k.as_str()] = v.clone(); }
                     }
                     obj
                 } else {
